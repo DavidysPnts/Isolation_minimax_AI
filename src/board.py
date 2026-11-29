@@ -51,5 +51,12 @@ class Board:
         return len(self.get_legal_moves(current_player)) == 0
 
     def clone(self):
-        """Cria uma cópia profunda do tabuleiro para a IA simular jogadas futuras."""
-        return copy.deepcopy(self)
+        """
+        Cria uma cópia rasa e rápida do tabuleiro sem a sobrecarga do copy.deepcopy.
+        """
+        new_board = Board()
+        # Copia a matriz 2D linha por linha
+        new_board.grid = [row[:] for row in self.grid]
+        # Copia o dicionário de posições dos jogadores {1: (r, c), 2: (r, c)}
+        new_board.pos = self.pos.copy()
+        return new_board
