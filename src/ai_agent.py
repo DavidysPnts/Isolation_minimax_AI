@@ -1,4 +1,5 @@
 import math
+import random
 import time
 from src.heuristics import differential_mobility, order_moves
 
@@ -16,6 +17,7 @@ def minimax(
     stats=None,
     heuristic_fn=differential_mobility,
     use_move_ordering=True,
+    randomize_ties=False,
 ):
     if stats is not None:
         stats["nodes"] += 1
@@ -30,7 +32,7 @@ def minimax(
     if use_move_ordering:
         legal_moves = order_moves(board, legal_moves)
 
-    best_move = None
+    best_moves = []
 
     if is_maximizing:
         max_eval = -math.inf
@@ -40,17 +42,20 @@ def minimax(
 
             eval_score, _ = minimax(
                 temp_board, depth - 1, alpha, beta, False,
-                ai_player, use_alpha_beta, stats, heuristic_fn, use_move_ordering
+                ai_player, use_alpha_beta, stats, heuristic_fn, use_move_ordering, False
             )
             if eval_score > max_eval:
                 max_eval = eval_score
-                best_move = move
+                best_moves = [move]
+            elif eval_score == max_eval:
+                best_moves.append(move)
 
             if use_alpha_beta:
                 alpha = max(alpha, eval_score)
                 if beta <= alpha:
                     break
-        return max_eval, best_move
+        chosen = random.choice(best_moves) if (randomize_ties and best_moves) else (best_moves[0] if best_moves else None)
+        return max_eval, chosen
     else:
         min_eval = math.inf
         for move in legal_moves:
@@ -59,17 +64,20 @@ def minimax(
 
             eval_score, _ = minimax(
                 temp_board, depth - 1, alpha, beta, True,
-                ai_player, use_alpha_beta, stats, heuristic_fn, use_move_ordering
+                ai_player, use_alpha_beta, stats, heuristic_fn, use_move_ordering, False
             )
             if eval_score < min_eval:
                 min_eval = eval_score
-                best_move = move
+                best_moves = [move]
+            elif eval_score == min_eval:
+                best_moves.append(move)
 
             if use_alpha_beta:
                 beta = min(beta, eval_score)
                 if beta <= alpha:
                     break
-        return min_eval, best_move
+        chosen = random.choice(best_moves) if (randomize_ties and best_moves) else (best_moves[0] if best_moves else None)
+        return min_eval, chosen
 
 
 def get_best_move(
@@ -79,6 +87,7 @@ def get_best_move(
     use_alpha_beta=True,
     heuristic_fn=differential_mobility,
     use_move_ordering=True,
+    randomize_ties=False,
 ):
     stats = {"nodes": 0}
     start_time = time.perf_counter()
@@ -94,6 +103,7 @@ def get_best_move(
         stats=stats,
         heuristic_fn=heuristic_fn,
         use_move_ordering=use_move_ordering,
+        randomize_ties=randomize_ties,
     )
 
     elapsed_ms = (time.perf_counter() - start_time) * 1000
