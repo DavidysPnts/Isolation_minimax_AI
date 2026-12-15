@@ -1,0 +1,384 @@
+import random
+from collections import deque
+
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from src.neural_net import IsolationNet
+
+
+class ReplayMemory:
+    """Armazena e amostra experiências do agente de RL."""
+
+    def __init__(self, capacity=10000):
+        if capacity <= 0:
+            raise ValueError("A capacidade da memória deve ser positiva.")
+
+        self.memory = deque(maxlen=capacity)
+
+    def push(self, state, action_idx, reward, next_state, done):
+        """Armazena uma transição (s, a, r, s', done)."""
+
+        if not isinstance(state, torch.Tensor):
+            raise TypeError("state deve ser um tensor PyTorch.")
+
+        if not isinstance(next_state, torch.Tensor):
+            raise TypeError("next_state deve ser um tensor PyTorch.")
+
+        state = state.detach().clone()
+        next_state = next_state.detach().clone()
+
+        self.memory.append(
+            (state, int(action_idx), float(reward),
+             next_state, bool(done))
+        )
+
+    def sample(self, batch_size):
+        """Retorna uma amostra aleatória de experiências."""
+
+        if batch_size <= 0:
+            raise ValueError("batch_size deve ser positivo.")
+
+        if batch_size > len(self.memory):
+            raise ValueError("Experiências insuficientes na memória.")
+
+        return random.sample(self.memory, batch_size)
+
+    def __len__(self):
+        return len(self.memory)
+
+
+class DQNAgent:
+    """Agente de Aprendizagem por Reforço baseado em DQN."""
+
+    def __init__(
+        self,
+        lr=0.001,
+        gamma=0.99,
+        epsilon_start=1.0,
+        epsilon_end=0.05,
+        epsilon_decay=0.9995,
+        memory_capacity=10000,
+        batch_size=64,
+        target_update=100,
+        device=None
+    ):
+
+        if not 0 <= gamma <= 1:
+            raise ValueError("gamma deve estar entre 0 e 1.")
+
+        if not 0 <= epsilon_end <= epsilon_start <= 1:
+            raise ValueError("Valores de epsilon inválidos.")
+
+        if not 0 < epsilon_decay <= 1:
+            raise ValueError("epsilon_decay deve estar entre 0 e 1.")
+
+        if batch_size <= 0 or target_update <= 0:
+            raise ValueError("batch_size e target_update devem ser positivos.")
+
+        self.device = device or torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu"
+        )
+
+        self.gamma = gamma
+        self.epsilon = epsilon_start
+        self.epsilon_end = epsilon_end
+        self.epsilon_decay = epsilon_decay
+
+        self.batch_size = batch_size
+        self.target_update = target_update
+        self.training_steps = 0
+
+        # Rede principal
+        self.policy_net = IsolationNet().to(self.device)
+
+        # Rede-alvo
+        self.target_net = IsolationNet().to(self.device)
+        self.target_net.load_state_dict(
+            self.policy_net.state_dict()
+        )
+        self.target_net.eval()
+
+        # Otimizador e função de perda
+        self.optimizer = optim.Adam(
+            self.policy_net.parameters(),
+            lr=lr
+        )
+
+        self.criterion = nn.MSELoss()
+
+        # Memória de experiências
+        self.memory = ReplayMemory(memory_capacity)
+
+    @staticmethod
+    def pos_to_index(pos):
+        """Converte posição (linha, coluna) em índice [0, 35]."""
+
+        row, col = pos
+
+        if not (0 <= row < 6 and 0 <= col < 6):
+            raise ValueError("Posição fora dos limites do tabuleiro.")
+
+        return row * 6 + col
+
+    @staticmethod
+    def index_to_pos(index):
+        """Converte índice [0, 35] em posição (linha, coluna)."""
+
+        if not 0 <= index < 36:
+            raise ValueError("Índice inválido.")
+
+        return index // 6, index % 6
+
+    def select_action(self, state_tensor, legal_moves):
+        """
+        Seleciona uma ação válida utilizando epsilon-greedy.
+
+        Exploração: escolhe um movimento aleatório legal.
+        Explotação: escolhe o movimento legal com maior Q-value.
+        """
+
+        if not legal_moves:
+            return None
+
+        legal_indices = [
+            self.pos_to_index(move) for move in legal_moves
+        ]
+
+        # Exploração
+        if random.random() < self.epsilon:
+            return random.choice(legal_moves)
+
+        # Explotação
+        self.policy_net.eval()
+
+        with torch.no_grad():
+            state_tensor = state_tensor.unsqueeze(0).to(self.device)
+
+            q_values = self.policy_net(state_tensor).squeeze(0)
+
+            if q_values.numel() != 36:
+                raise ValueError(
+                    "A QNetwork deve retornar exatamente 36 valores."
+                )
+
+            # Considera somente movimentos legais
+            legal_q_values = q_values[legal_indices]
+
+            best_index = legal_indices[
+                torch.argmax(legal_q_values).item()
+            ]
+
+        self.policy_net.train()
+
+        return self.index_to_pos(best_index)
+
+    def store_transition(
+        self,
+        state,
+        action,
+        reward,
+        next_state,
+        done
+    ):
+        """Armazena uma experiência na ReplayMemory."""
+
+        action_idx = (
+            self.pos_to_index(action)
+            if isinstance(action, (tuple, list))
+            else int(action)
+        )
+
+        self.memory.push(
+            state,
+            action_idx,
+            reward,
+            next_state,
+            done
+        )
+
+    def train_step(self, batch_size=None, next_legal_moves=None):
+        """
+        Executa um passo de treinamento DQN.
+
+        next_legal_moves pode ser informado como uma lista de movimentos
+        legais por transição. Se não for informado, considera as 36
+        ações possíveis no cálculo do próximo Q-value.
+
+        Para o treinamento correto no Isolation, recomenda-se informar
+        os movimentos legais correspondentes a cada próximo estado.
+        """
+
+        batch_size = batch_size or self.batch_size
+
+        if len(self.memory) < batch_size:
+            return 0.0
+
+        transitions = self.memory.sample(batch_size)
+
+        states, actions, rewards, next_states, dones = zip(
+            *transitions
+        )
+
+        state_batch = torch.stack(states).to(self.device)
+
+        action_batch = torch.tensor(
+            actions,
+            dtype=torch.long,
+            device=self.device
+        ).unsqueeze(1)
+
+        reward_batch = torch.tensor(
+            rewards,
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(1)
+
+        next_state_batch = torch.stack(next_states).to(self.device)
+
+        done_batch = torch.tensor(
+            dones,
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(1)
+
+        # Q(s, a)
+        self.policy_net.train()
+
+        q_eval = self.policy_net(state_batch).gather(
+            1,
+            action_batch
+        )
+
+        # Q(s', a')
+        with torch.no_grad():
+
+            next_q_values = self.target_net(next_state_batch)
+
+            if next_legal_moves is not None:
+
+                if len(next_legal_moves) != batch_size:
+                    raise ValueError(
+                        "É necessário fornecer os movimentos legais "
+                        "de cada transição do minibatch."
+                    )
+
+                max_next_q = torch.zeros(
+                    (batch_size, 1),
+                    device=self.device
+                )
+
+                for i, legal_moves in enumerate(next_legal_moves):
+
+                    if not dones[i]:
+
+                        if not legal_moves:
+                            raise ValueError(
+                                "Estado não terminal sem movimentos legais."
+                            )
+
+                        legal_indices = [
+                            self.pos_to_index(move)
+                            for move in legal_moves
+                        ]
+
+                        max_next_q[i] = next_q_values[
+                            i, legal_indices
+                        ].max()
+
+            else:
+                max_next_q = next_q_values.max(
+                    dim=1,
+                    keepdim=True
+                )[0]
+
+            q_target = (
+                reward_batch
+                + (1 - done_batch) * self.gamma * max_next_q
+            )
+
+        # Cálculo da perda
+        loss = self.criterion(q_eval, q_target)
+
+        # Retropropagação
+        self.optimizer.zero_grad()
+
+        loss.backward()
+
+        # Estabilização dos gradientes
+        torch.nn.utils.clip_grad_norm_(
+            self.policy_net.parameters(),
+            max_norm=1.0
+        )
+
+        self.optimizer.step()
+
+        # Decaimento do epsilon
+        self.epsilon = max(
+            self.epsilon_end,
+            self.epsilon * self.epsilon_decay
+        )
+
+        # Atualização periódica da rede-alvo
+        self.training_steps += 1
+
+        if self.training_steps % self.target_update == 0:
+            self.update_target_network()
+
+        return loss.item()
+
+    def update_target_network(self):
+        """Sincroniza os pesos da rede-alvo com a rede principal."""
+
+        self.target_net.load_state_dict(
+            self.policy_net.state_dict()
+        )
+
+    def save(self, filepath):
+        """Salva o estado do agente."""
+
+        torch.save(
+            {
+                "policy_net": self.policy_net.state_dict(),
+                "target_net": self.target_net.state_dict(),
+                "optimizer": self.optimizer.state_dict(),
+                "epsilon": self.epsilon,
+                "training_steps": self.training_steps
+            },
+            filepath
+        )
+
+    def load(self, filepath):
+        """Carrega o estado salvo do agente."""
+
+        checkpoint = torch.load(
+            filepath,
+            map_location=self.device,
+            weights_only=True
+        )
+
+        self.policy_net.load_state_dict(
+            checkpoint["policy_net"]
+        )
+
+        self.target_net.load_state_dict(
+            checkpoint["target_net"]
+        )
+
+        self.optimizer.load_state_dict(
+            checkpoint["optimizer"]
+        )
+
+        self.epsilon = checkpoint["epsilon"]
+        self.training_steps = checkpoint["training_steps"]
+
+        self.target_net.eval()
+
+
+if __name__ == "__main__":
+    agent = DQNAgent()
+
+    print("DQNAgent inicializado com sucesso!")
+    print(f"Dispositivo: {agent.device}")
+    print(f"Epsilon inicial: {agent.epsilon}")
