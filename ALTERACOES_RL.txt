@@ -1,0 +1,19 @@
+ARQUIVOS ATUALIZADOS
+
+src/board.py       - estado neural passa de 3 para 5 canais, incluindo mapas de movimentos legais dos dois jogadores.
+src/neural_net.py  - primeira convolução adaptada para 5 canais.
+src/rl_agent.py    - Double DQN, SmoothL1Loss e metadados de checkpoint.
+src/train.py       - treinamento contra Minimax, lados alternados, currículo de profundidade e métricas.
+src/ai_agent.py    - mensagem clara para checkpoint antigo incompatível.
+tests/test_rl_pipeline.py - testes de formato, saída da rede e movimentos legais.
+docs/rl_training_method.md - documentação da nova metodologia.
+
+APLICAÇÃO
+1. Faça backup dos arquivos atuais.
+2. Copie os arquivos deste pacote para a raiz do repositório, preservando as pastas.
+3. Não reutilize models/isolation_dqn.pt antigo: ele usa a arquitetura de 3 canais.
+4. Execute: python -m unittest tests.test_rl_pipeline -v
+5. Execute: python -m src.train
+6. Execute: python -m experiments.benchmark_rl
+
+O benchmark antigo deve ser substituído pelos resultados do novo treinamento. Não há garantia prévia de vitória: isso precisa ser confirmado experimentalmente.

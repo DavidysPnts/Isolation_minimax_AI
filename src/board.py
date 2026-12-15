@@ -41,14 +41,14 @@ class Board:
         return new_board
 
     def to_tensor(self, player):
+        """Gera tensor (5, size, size) com informação de mobilidade.
+
+        Canais: posição própria, posição adversária, casas bloqueadas,
+        destinos legais próprios e destinos legais do adversário. Os dois
+        últimos canais tornam corredores e posições sem saída explícitos
+        para a rede neural.
         """
-        Converte o estado da grade 6x6 em um tensor 3D (3, size, size) float32
-        na perspectiva do `player`:
-          - Canal 0: Posição da IA / jogador atual (1.0)
-          - Canal 1: Posição do oponente (1.0)
-          - Canal 2: Casas bloqueadas/queimadas (1.0)
-        """
-        tensor = np.zeros((3, self.size, self.size), dtype=np.float32)
+        tensor = np.zeros((5, self.size, self.size), dtype=np.float32)
         opponent = 2 if player == 1 else 1
 
         r_p, c_p = self.pos[player]
@@ -60,6 +60,11 @@ class Board:
             for c in range(self.size):
                 if self.grid[r][c] == -1:
                     tensor[2, r, c] = 1.0
+
+        for r, c in self.get_legal_moves(player):
+            tensor[3, r, c] = 1.0
+        for r, c in self.get_legal_moves(opponent):
+            tensor[4, r, c] = 1.0
 
         return tensor
 

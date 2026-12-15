@@ -3,24 +3,24 @@
 ## Configuração
 
 - Partidas realizadas: 50
-- Distribuição de posições: RL alternou entre P1 e P2.
-- Profundidade do Minimax: 4.
-- Modelo RL: `models/isolation_dqn.pt`.
-- Avaliação em modo de inferência; os pesos do modelo não foram atualizados.
+- Distribuição: RL inicia como P1 em metade das partidas e como P2 na outra metade.
+- Profundidade do Minimax: 4
+- Modelo RL: `models/isolation_dqn.pt`
+- O agente neural foi avaliado em modo de inferência, sem atualização dos pesos.
 
 ## Resultados
 
 | Métrica | Resultado |
 |---|---:|
-| Vitórias RL | 0 (0.00%) |
-| Vitórias Minimax | 50 (100.00%) |
+| Vitórias RL | 25 (50.00%) |
+| Vitórias Minimax | 25 (50.00%) |
 | Empates | 0 |
-| Tempo médio de inferência RL | 1.2200 ms/jogada |
-| Tempo médio de inferência Minimax | 9.3861 ms/jogada |
-| Jogadas RL medidas | 625 |
-| Jogadas Minimax medidas | 650 |
+| Tempo médio de inferência RL | 1.0867 ms/jogada |
+| Tempo médio de inferência Minimax | 6.5944 ms/jogada |
+| Inferências RL medidas | 725 |
+| Inferências Minimax medidas | 725 |
 
-O tempo de inferência representa o tempo de seleção de uma jogada, não a duração total da partida. As médias foram ponderadas pelo número de jogadas de cada agente.
+O tempo de inferência representa o tempo gasto para selecionar uma jogada; não representa a duração total da partida.
 
 ## Gráficos
 
@@ -30,9 +30,9 @@ O tempo de inferência representa o tempo de seleção de uma jogada, não a dur
 
 ## Histórico de treinamento
 
-- Registros válidos de perda: 998.
-- Episódios sem atualização da rede e sem valor de perda foram ignorados na curva.
+- Registros de perda lidos de `models/training_losses.csv`: 4995
+- A curva de perda representa o histórico registrado durante o treinamento DQN.
 
-## Dados individuais
+## Dados por partida
 
-Os resultados de cada partida estão em `benchmark_rl_matches.csv`.
+Os resultados individuais estão em `benchmark_rl_matches.csv`.

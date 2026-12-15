@@ -8,7 +8,7 @@ class IsolationNet(nn.Module):
     Rede Neural Convolucional + MLP para avaliação de estados
     do tabuleiro Isolation.
 
-    Entrada: (batch, 3, 6, 6).
+    Entrada: (batch, 5, 6, 6).
 
     Saída:
     - output_dim=1: avaliação escalar em [-1, 1].
@@ -29,7 +29,7 @@ class IsolationNet(nn.Module):
 
         # Bloco convolucional
         self.conv_block = nn.Sequential(
-            nn.Conv2d(3, 32, kernel_size=3, padding=1),
+            nn.Conv2d(5, 32, kernel_size=3, padding=1),
             nn.BatchNorm2d(32),
             nn.ReLU(),
 
