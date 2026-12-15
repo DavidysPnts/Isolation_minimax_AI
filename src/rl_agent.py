@@ -130,7 +130,7 @@ class DQNAgent:
             lr=lr
         )
 
-        self.criterion = nn.MSELoss()
+        self.criterion = nn.SmoothL1Loss()
 
         # Replay Memory
         self.memory = ReplayMemory(memory_capacity)
@@ -280,41 +280,34 @@ class DQNAgent:
         # Cálculo de Q(s', a') utilizando somente ações legais
         with torch.no_grad():
 
-            next_q_values = self.target_net(next_state_batch)
+            # Double DQN: policy_net escolhe a melhor ação legal e target_net
+            # estima seu valor. Isso reduz a superestimação típica do DQN.
+            next_policy_values = self.policy_net(next_state_batch)
+            next_target_values = self.target_net(next_state_batch)
 
-            if next_q_values.shape[1] != 36:
-                raise ValueError(
-                    "IsolationNet deve retornar 36 valores por estado."
-                )
+            if next_policy_values.shape[1] != 36 or next_target_values.shape[1] != 36:
+                raise ValueError("IsolationNet deve retornar 36 valores por estado.")
 
-            max_next_q = torch.zeros(
-                (batch_size, 1),
-                dtype=torch.float32,
-                device=self.device
+            next_actions = torch.zeros(
+                (batch_size, 1), dtype=torch.long, device=self.device
             )
-
+            valid_rows = []
             for i in range(batch_size):
-
-                # Estados terminais não possuem valor futuro.
                 if dones[i]:
                     continue
-
                 legal_indices = next_legal_indices[i]
-
                 if not legal_indices:
-                    raise ValueError(
-                        "Estado não terminal sem movimentos legais."
-                    )
+                    raise ValueError("Estado não terminal sem movimentos legais.")
+                legal_values = next_policy_values[i, legal_indices]
+                next_actions[i, 0] = legal_indices[torch.argmax(legal_values).item()]
+                valid_rows.append(i)
 
-                legal_q_values = next_q_values[i, legal_indices]
+            next_q = torch.zeros((batch_size, 1), dtype=torch.float32, device=self.device)
+            if valid_rows:
+                rows = torch.tensor(valid_rows, dtype=torch.long, device=self.device)
+                next_q[rows] = next_target_values[rows].gather(1, next_actions[rows])
 
-                max_next_q[i] = legal_q_values.max()
-
-            # Equação de Bellman
-            q_target = (
-                reward_batch
-                + self.gamma * (1 - done_batch) * max_next_q
-            )
+            q_target = reward_batch + self.gamma * (1 - done_batch) * next_q
 
         # Cálculo da perda
         loss = self.criterion(q_eval, q_target)
@@ -362,7 +355,9 @@ class DQNAgent:
                 "target_net": self.target_net.state_dict(),
                 "optimizer": self.optimizer.state_dict(),
                 "epsilon": self.epsilon,
-                "training_steps": self.training_steps
+                "training_steps": self.training_steps,
+                "algorithm": "Double DQN",
+                "input_channels": 5
             },
             filepath
         )

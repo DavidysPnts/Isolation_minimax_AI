@@ -189,19 +189,20 @@ class NeuralAgent:
         )
 
         # Compatibilidade com DQNAgent.save()
-        if "policy_net" in checkpoint:
-            self.policy_net.load_state_dict(checkpoint["policy_net"])
-
-        # Compatibilidade com IsolationNet.save_checkpoint()
-        elif "model_state_dict" in checkpoint:
-            self.policy_net.load_state_dict(
-                checkpoint["model_state_dict"]
-            )
-
-        else:
-            raise ValueError(
-                "Formato de checkpoint incompatível com IsolationNet."
-            )
+        try:
+            if "policy_net" in checkpoint:
+                self.policy_net.load_state_dict(checkpoint["policy_net"])
+            elif "model_state_dict" in checkpoint:
+                self.policy_net.load_state_dict(checkpoint["model_state_dict"])
+            else:
+                raise ValueError("Formato de checkpoint incompatível com IsolationNet.")
+        except RuntimeError as error:
+            raise RuntimeError(
+                "O checkpoint foi treinado com a arquitetura antiga (3 canais). "
+                "A versão atual utiliza 5 canais para representar também os "
+                "movimentos legais próprios e do adversário. Execute "
+                "'python -m src.train' para gerar um novo modelo antes de jogar."
+            ) from error
 
         self.policy_net.eval()
 
