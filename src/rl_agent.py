@@ -13,12 +13,20 @@ class ReplayMemory:
 
     def __init__(self, capacity=10000):
         if capacity <= 0:
-            raise ValueError("A capacidade da memória deve ser positiva.")
+            raise ValueError("A capacidade deve ser positiva.")
 
         self.memory = deque(maxlen=capacity)
 
-    def push(self, state, action_idx, reward, next_state, done):
-        """Armazena uma transição (s, a, r, s', done)."""
+    def push(
+        self,
+        state,
+        action_idx,
+        reward,
+        next_state,
+        done,
+        next_legal_indices
+    ):
+        """Armazena uma transição incluindo as ações legais do próximo estado."""
 
         if not isinstance(state, torch.Tensor):
             raise TypeError("state deve ser um tensor PyTorch.")
@@ -26,12 +34,26 @@ class ReplayMemory:
         if not isinstance(next_state, torch.Tensor):
             raise TypeError("next_state deve ser um tensor PyTorch.")
 
+        if not 0 <= action_idx < 36:
+            raise ValueError("Índice de ação inválido.")
+
         state = state.detach().clone()
         next_state = next_state.detach().clone()
 
+        next_legal_indices = list(next_legal_indices)
+
+        if any(not 0 <= idx < 36 for idx in next_legal_indices):
+            raise ValueError("Índice de movimento legal inválido.")
+
         self.memory.append(
-            (state, int(action_idx), float(reward),
-             next_state, bool(done))
+            (
+                state,
+                int(action_idx),
+                float(reward),
+                next_state,
+                bool(done),
+                next_legal_indices
+            )
         )
 
     def sample(self, batch_size):
@@ -77,8 +99,8 @@ class DQNAgent:
         if batch_size <= 0 or target_update <= 0:
             raise ValueError("batch_size e target_update devem ser positivos.")
 
-        self.device = device or torch.device(
-            "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = torch.device(
+            device or ("cuda" if torch.cuda.is_available() else "cpu")
         )
 
         self.gamma = gamma
@@ -91,13 +113,15 @@ class DQNAgent:
         self.training_steps = 0
 
         # Rede principal
-        self.policy_net = IsolationNet().to(self.device)
+        self.policy_net = IsolationNet(output_dim=36).to(self.device)
 
         # Rede-alvo
-        self.target_net = IsolationNet().to(self.device)
+        self.target_net = IsolationNet(output_dim=36).to(self.device)
+
         self.target_net.load_state_dict(
             self.policy_net.state_dict()
         )
+
         self.target_net.eval()
 
         # Otimizador e função de perda
@@ -108,12 +132,12 @@ class DQNAgent:
 
         self.criterion = nn.MSELoss()
 
-        # Memória de experiências
+        # Replay Memory
         self.memory = ReplayMemory(memory_capacity)
 
     @staticmethod
     def pos_to_index(pos):
-        """Converte posição (linha, coluna) em índice [0, 35]."""
+        """Converte (linha, coluna) em índice de 0 a 35."""
 
         row, col = pos
 
@@ -124,7 +148,7 @@ class DQNAgent:
 
     @staticmethod
     def index_to_pos(index):
-        """Converte índice [0, 35] em posição (linha, coluna)."""
+        """Converte índice em coordenada do tabuleiro."""
 
         if not 0 <= index < 36:
             raise ValueError("Índice inválido.")
@@ -132,12 +156,7 @@ class DQNAgent:
         return index // 6, index % 6
 
     def select_action(self, state_tensor, legal_moves):
-        """
-        Seleciona uma ação válida utilizando epsilon-greedy.
-
-        Exploração: escolhe um movimento aleatório legal.
-        Explotação: escolhe o movimento legal com maior Q-value.
-        """
+        """Seleciona uma ação válida utilizando epsilon-greedy."""
 
         if not legal_moves:
             return None
@@ -151,26 +170,30 @@ class DQNAgent:
             return random.choice(legal_moves)
 
         # Explotação
+        previous_mode = self.policy_net.training
         self.policy_net.eval()
 
-        with torch.no_grad():
-            state_tensor = state_tensor.unsqueeze(0).to(self.device)
+        try:
+            with torch.no_grad():
 
-            q_values = self.policy_net(state_tensor).squeeze(0)
+                state_tensor = state_tensor.unsqueeze(0).to(self.device)
 
-            if q_values.numel() != 36:
-                raise ValueError(
-                    "A QNetwork deve retornar exatamente 36 valores."
-                )
+                q_values = self.policy_net(state_tensor).reshape(-1)
 
-            # Considera somente movimentos legais
-            legal_q_values = q_values[legal_indices]
+                if q_values.numel() != 36:
+                    raise ValueError(
+                        "IsolationNet deve retornar exatamente 36 valores."
+                    )
 
-            best_index = legal_indices[
-                torch.argmax(legal_q_values).item()
-            ]
+                # Considera somente ações legais
+                legal_q_values = q_values[legal_indices]
 
-        self.policy_net.train()
+                best_index = legal_indices[
+                    torch.argmax(legal_q_values).item()
+                ]
+
+        finally:
+            self.policy_net.train(previous_mode)
 
         return self.index_to_pos(best_index)
 
@@ -180,9 +203,10 @@ class DQNAgent:
         action,
         reward,
         next_state,
-        done
+        done,
+        next_legal_moves
     ):
-        """Armazena uma experiência na ReplayMemory."""
+        """Armazena uma experiência completa na Replay Memory."""
 
         action_idx = (
             self.pos_to_index(action)
@@ -190,25 +214,22 @@ class DQNAgent:
             else int(action)
         )
 
+        next_legal_indices = [
+            self.pos_to_index(move)
+            for move in next_legal_moves
+        ]
+
         self.memory.push(
             state,
             action_idx,
             reward,
             next_state,
-            done
+            done,
+            next_legal_indices
         )
 
-    def train_step(self, batch_size=None, next_legal_moves=None):
-        """
-        Executa um passo de treinamento DQN.
-
-        next_legal_moves pode ser informado como uma lista de movimentos
-        legais por transição. Se não for informado, considera as 36
-        ações possíveis no cálculo do próximo Q-value.
-
-        Para o treinamento correto no Isolation, recomenda-se informar
-        os movimentos legais correspondentes a cada próximo estado.
-        """
+    def train_step(self, batch_size=None):
+        """Executa um passo de treinamento DQN com máscara de ações legais."""
 
         batch_size = batch_size or self.batch_size
 
@@ -217,9 +238,14 @@ class DQNAgent:
 
         transitions = self.memory.sample(batch_size)
 
-        states, actions, rewards, next_states, dones = zip(
-            *transitions
-        )
+        (
+            states,
+            actions,
+            rewards,
+            next_states,
+            dones,
+            next_legal_indices
+        ) = zip(*transitions)
 
         state_batch = torch.stack(states).to(self.device)
 
@@ -251,51 +277,43 @@ class DQNAgent:
             action_batch
         )
 
-        # Q(s', a')
+        # Cálculo de Q(s', a') utilizando somente ações legais
         with torch.no_grad():
 
             next_q_values = self.target_net(next_state_batch)
 
-            if next_legal_moves is not None:
-
-                if len(next_legal_moves) != batch_size:
-                    raise ValueError(
-                        "É necessário fornecer os movimentos legais "
-                        "de cada transição do minibatch."
-                    )
-
-                max_next_q = torch.zeros(
-                    (batch_size, 1),
-                    device=self.device
+            if next_q_values.shape[1] != 36:
+                raise ValueError(
+                    "IsolationNet deve retornar 36 valores por estado."
                 )
 
-                for i, legal_moves in enumerate(next_legal_moves):
+            max_next_q = torch.zeros(
+                (batch_size, 1),
+                dtype=torch.float32,
+                device=self.device
+            )
 
-                    if not dones[i]:
+            for i in range(batch_size):
 
-                        if not legal_moves:
-                            raise ValueError(
-                                "Estado não terminal sem movimentos legais."
-                            )
+                # Estados terminais não possuem valor futuro.
+                if dones[i]:
+                    continue
 
-                        legal_indices = [
-                            self.pos_to_index(move)
-                            for move in legal_moves
-                        ]
+                legal_indices = next_legal_indices[i]
 
-                        max_next_q[i] = next_q_values[
-                            i, legal_indices
-                        ].max()
+                if not legal_indices:
+                    raise ValueError(
+                        "Estado não terminal sem movimentos legais."
+                    )
 
-            else:
-                max_next_q = next_q_values.max(
-                    dim=1,
-                    keepdim=True
-                )[0]
+                legal_q_values = next_q_values[i, legal_indices]
 
+                max_next_q[i] = legal_q_values.max()
+
+            # Equação de Bellman
             q_target = (
                 reward_batch
-                + (1 - done_batch) * self.gamma * max_next_q
+                + self.gamma * (1 - done_batch) * max_next_q
             )
 
         # Cálculo da perda
@@ -306,7 +324,7 @@ class DQNAgent:
 
         loss.backward()
 
-        # Estabilização dos gradientes
+        # Controle dos gradientes
         torch.nn.utils.clip_grad_norm_(
             self.policy_net.parameters(),
             max_norm=1.0
@@ -314,13 +332,13 @@ class DQNAgent:
 
         self.optimizer.step()
 
-        # Decaimento do epsilon
+        # Decaimento de epsilon
         self.epsilon = max(
             self.epsilon_end,
             self.epsilon * self.epsilon_decay
         )
 
-        # Atualização periódica da rede-alvo
+        # Atualização da rede-alvo
         self.training_steps += 1
 
         if self.training_steps % self.target_update == 0:
@@ -329,7 +347,7 @@ class DQNAgent:
         return loss.item()
 
     def update_target_network(self):
-        """Sincroniza os pesos da rede-alvo com a rede principal."""
+        """Atualiza a rede-alvo."""
 
         self.target_net.load_state_dict(
             self.policy_net.state_dict()
@@ -377,6 +395,7 @@ class DQNAgent:
 
 
 if __name__ == "__main__":
+
     agent = DQNAgent()
 
     print("DQNAgent inicializado com sucesso!")
