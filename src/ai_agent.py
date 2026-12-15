@@ -1,7 +1,13 @@
 import math
 import random
 import time
+import os
+
+import torch
+
 from src.heuristics import differential_mobility, order_moves
+from src.neural_net import IsolationNet
+
 
 evaluate = differential_mobility
 
@@ -29,6 +35,7 @@ def minimax(
         return heuristic_fn(board, ai_player, current_player, depth), None
 
     legal_moves = board.get_legal_moves(current_player)
+
     if use_move_ordering:
         legal_moves = order_moves(board, legal_moves)
 
@@ -36,14 +43,25 @@ def minimax(
 
     if is_maximizing:
         max_eval = -math.inf
+
         for move in legal_moves:
             temp_board = board.clone()
             temp_board.make_move(ai_player, move)
 
             eval_score, _ = minimax(
-                temp_board, depth - 1, alpha, beta, False,
-                ai_player, use_alpha_beta, stats, heuristic_fn, use_move_ordering, False
+                temp_board,
+                depth - 1,
+                alpha,
+                beta,
+                False,
+                ai_player,
+                use_alpha_beta,
+                stats,
+                heuristic_fn,
+                use_move_ordering,
+                False
             )
+
             if eval_score > max_eval:
                 max_eval = eval_score
                 best_moves = [move]
@@ -52,20 +70,39 @@ def minimax(
 
             if use_alpha_beta:
                 alpha = max(alpha, eval_score)
+
                 if beta <= alpha:
                     break
-        chosen = random.choice(best_moves) if (randomize_ties and best_moves) else (best_moves[0] if best_moves else None)
+
+        chosen = (
+            random.choice(best_moves)
+            if randomize_ties and best_moves
+            else (best_moves[0] if best_moves else None)
+        )
+
         return max_eval, chosen
+
     else:
         min_eval = math.inf
+
         for move in legal_moves:
             temp_board = board.clone()
             temp_board.make_move(opponent, move)
 
             eval_score, _ = minimax(
-                temp_board, depth - 1, alpha, beta, True,
-                ai_player, use_alpha_beta, stats, heuristic_fn, use_move_ordering, False
+                temp_board,
+                depth - 1,
+                alpha,
+                beta,
+                True,
+                ai_player,
+                use_alpha_beta,
+                stats,
+                heuristic_fn,
+                use_move_ordering,
+                False
             )
+
             if eval_score < min_eval:
                 min_eval = eval_score
                 best_moves = [move]
@@ -74,9 +111,16 @@ def minimax(
 
             if use_alpha_beta:
                 beta = min(beta, eval_score)
+
                 if beta <= alpha:
                     break
-        chosen = random.choice(best_moves) if (randomize_ties and best_moves) else (best_moves[0] if best_moves else None)
+
+        chosen = (
+            random.choice(best_moves)
+            if randomize_ties and best_moves
+            else (best_moves[0] if best_moves else None)
+        )
+
         return min_eval, chosen
 
 
@@ -107,9 +151,91 @@ def get_best_move(
     )
 
     elapsed_ms = (time.perf_counter() - start_time) * 1000
+
     return {
         "move": best_move,
         "score": best_score,
         "nodes": stats["nodes"],
         "time_ms": elapsed_ms,
     }
+
+
+class NeuralAgent:
+    """Agente neural DQN para jogar Isolation."""
+
+    def __init__(self, model_path="models/isolation_dqn.pt", device=None):
+
+        self.model_path = model_path
+
+        self.device = torch.device(
+            device or ("cuda" if torch.cuda.is_available() else "cpu")
+        )
+
+        if not os.path.isfile(model_path):
+            raise FileNotFoundError(
+                f"Modelo neural não encontrado: {model_path}\n"
+                "Execute o treinamento em src/train.py primeiro."
+            )
+
+        self.policy_net = IsolationNet(
+            board_size=6,
+            output_dim=36
+        ).to(self.device)
+
+        checkpoint = torch.load(
+            model_path,
+            map_location=self.device,
+            weights_only=True
+        )
+
+        # Compatibilidade com DQNAgent.save()
+        if "policy_net" in checkpoint:
+            self.policy_net.load_state_dict(checkpoint["policy_net"])
+
+        # Compatibilidade com IsolationNet.save_checkpoint()
+        elif "model_state_dict" in checkpoint:
+            self.policy_net.load_state_dict(
+                checkpoint["model_state_dict"]
+            )
+
+        else:
+            raise ValueError(
+                "Formato de checkpoint incompatível com IsolationNet."
+            )
+
+        self.policy_net.eval()
+
+    def get_best_move(self, board, player):
+        """Retorna a melhor jogada neural entre as jogadas legais."""
+
+        legal_moves = board.get_legal_moves(player)
+
+        if not legal_moves:
+            return None
+
+        state = torch.as_tensor(
+            board.to_tensor(player),
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(0)
+
+        legal_indices = [
+            row * 6 + col
+            for row, col in legal_moves
+        ]
+
+        with torch.no_grad():
+            q_values = self.policy_net(state).squeeze(0)
+
+            if q_values.numel() != 36:
+                raise ValueError(
+                    "A rede neural deve retornar 36 valores Q."
+                )
+
+            legal_q_values = q_values[legal_indices]
+
+            best_index = legal_indices[
+                torch.argmax(legal_q_values).item()
+            ]
+
+        return best_index // 6, best_index % 6
